@@ -26,7 +26,7 @@ SECRET_PATTERNS = (
     ("provider_key_shape", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
 )
 SENSITIVE_FILE_PATTERNS = (
-    re.compile(r"(?<![\w.-])\.env(?:\.[\w.-]+)?(?![\w.-])", re.I),
+    re.compile(r"(?<![\\w-])\\.env(?:\\.[\\w-]+)?(?![\\w-])", re.I),
     re.compile(r"\b(?:secrets?|credentials?)\.(?:json|ya?ml|toml|ini)\b", re.I),
     re.compile(r"\b(?:id_rsa|id_ed25519|service[-_]account(?:[-_][\w]+)?\.json)\b", re.I),
 )
