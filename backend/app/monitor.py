@@ -59,7 +59,12 @@ def inspect_protected_data(content: str) -> dict:
 
 def redact_obvious_secrets(content: str) -> str:
     """Redact detected credential values before writing an audit preview."""
-    redacted = content
+    redacted = re.sub(
+        r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----.*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
+        "[REDACTED_PRIVATE_KEY]",
+        content,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
     for _, pattern in SECRET_PATTERNS:
         redacted = pattern.sub("[REDACTED_SECRET]", redacted)
     return redacted
