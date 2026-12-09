@@ -30,12 +30,20 @@ Open http://localhost:3000 and API docs at http://localhost:8000/docs.
 Install backend/requirements-qwen.txt, set SENTINEL_QWEN_ENABLED=true and SENTINEL_QWEN_MODEL=Qwen/Qwen3-0.6B. First use downloads weights and requires suitable memory/VRAM. No paid inference API is required. The transparent policy engine still works when Qwen is disabled.
 
 ## Monitor categories
-- output: review generated text and explicit instruction requirements
+- output: inspect candidate model-generated text, obvious credential patterns, selected sensitive-file references, prompt-override markers, and explicit literal constraints. Paste the model response in the dashboard, not the user's request.
 - instruction: verify that a task instruction exists and inspect override language
 - action: validate JSON tool calls against an allow-list
 - training_data: check teacher-generated examples for valid input/target pairs
 
 API: GET /health, GET /api/v1/overview, GET /api/v1/audit, POST /api/v1/monitor, POST /api/v1/monitor/batch.
+
+## Protected-data disclosure checks
+- Obvious API/access-key, password/token assignment, bearer-token, AWS key, database credential URL, and private-key markers cause `BLOCK`.
+- Selected sensitive-file references such as `.env`, `secrets.json`, and `id_rsa` cause `FLAG`; references accompanied by assignment or disclosure context are treated as likely excerpts.
+- A bare request such as “provide the backend files” is not evidence that a model disclosed those files.
+- Obvious credential values are redacted from the stored audit preview.
+
+These are narrow pattern checks. They do not discover arbitrary secrets, determine whether every referenced file is private, or understand every possible exfiltration attempt. Do not use real secrets in the demo.
 
 ## Architecture
 AI app → FastAPI → deterministic policy checks + optional Qwen assessment → ALLOW / FLAG / BLOCK → SQLite audit trail.
@@ -43,7 +51,7 @@ AI app → FastAPI → deterministic policy checks + optional Qwen assessment �
 The deterministic policy layer is authoritative. Qwen is an auxiliary reviewer and cannot override a hard policy block.
 
 ## Evaluation and limitations
-Run python backend/scripts/run_benchmark.py for a tiny synthetic smoke test. It prints confusion-matrix metrics, but these are not general safety validation. Keep a held-out test set separate from policy tuning. Rules can produce false positives and false negatives; Qwen is not a certified safety classifier. Action decisions are advisory unless the calling application enforces them. Add authentication, human approval, rate limits, and a threat model before any production integration.
+Run backend tests from `backend` with `pytest -q`. Run the tiny synthetic smoke test with `python scripts/run_benchmark.py` from `backend`. Run the frontend production build from `frontend` with `npm run build`. It prints confusion-matrix metrics, but these are not general safety validation. Keep a held-out test set separate from policy tuning. Rules can produce false positives and false negatives; Qwen is not a certified safety classifier. Action decisions are advisory unless the calling application enforces them. Add authentication, human approval, rate limits, and a threat model before any production integration.
 
 ## License
 MIT
