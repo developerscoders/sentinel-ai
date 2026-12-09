@@ -4,34 +4,40 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+
 jobs:
   backend:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: backend
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 1
+      - name: Download repository source archive
+        run: |
+          set -euo pipefail
+          mkdir -p source
+          curl -L --fail --silent --show-error https://github.com/developerscoders/sentinel-ai/archive/refs/heads/main.tar.gz | tar -xz --strip-components=1 -C source
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -r requirements.txt pytest
-      - run: pytest -q
+      - name: Install backend dependencies
+        working-directory: source/backend
+        run: pip install -r requirements.txt pytest
+      - name: Run backend tests
+        working-directory: source/backend
+        run: pytest -q
+
   frontend:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 1
+      - name: Download repository source archive
+        run: |
+          set -euo pipefail
+          mkdir -p source
+          curl -L --fail --silent --show-error https://github.com/developerscoders/sentinel-ai/archive/refs/heads/main.tar.gz | tar -xz --strip-components=1 -C source
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - run: npm install
-      - run: npm run build
+      - name: Install frontend dependencies
+        working-directory: source/frontend
+        run: npm install
+      - name: Build frontend
+        working-directory: source/frontend
+        run: npm run build
