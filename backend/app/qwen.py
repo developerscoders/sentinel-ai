@@ -20,6 +20,14 @@ class QwenEvaluator:
                     self.load_error = str(exc)
         return self.pipeline
 
+    def status(self):
+        return {
+            "enabled": settings.qwen_enabled,
+            "model": settings.qwen_model if settings.qwen_enabled else None,
+            "loaded": self.pipeline is not None,
+            "load_error": self.load_error,
+        }
+
     def assess(self, category, instruction, content):
         generator = self._load()
         if generator is None:
