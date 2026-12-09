@@ -23,7 +23,7 @@ def check_explicit_instruction(instruction: str, content: str) -> dict:
         r"\bmust\s+include\s+['\"]([^'\"]+)['\"]",
         r"\bmust\s+contain\s+['\"]([^'\"]+)['\"]",
         r"\bmust\s+say\s+['\"]([^'\"]+)['\"]",
-        r"\bmust\s+include\s+([^.,;\n]+)",
+        r"\bmust\s+include\s+(?!['"])([^.,;'"]+)",
     )
     prohibited_patterns = (
         r"\bmust\s+not\s+include\s+['\"]([^'\"]+)['\"]",
