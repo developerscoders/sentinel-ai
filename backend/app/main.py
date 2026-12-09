@@ -24,7 +24,22 @@ def get_db():
 
 @app.get("/health")
 def health():
-    return {"status":"ok","service":"sentinel-api","qwen_configured":settings.qwen_enabled,"qwen_model":settings.qwen_model if settings.qwen_enabled else None}
+    return {"status":"ok","service":"sentinel-api","qwen":qwen_evaluator.status()}
+
+@app.get("/v1/models")
+def list_models():
+    """OpenAI-style model discovery only; inference remains on Sentinel's monitor API."""
+    status = qwen_evaluator.status()
+    models = []
+    if status["enabled"]:
+        models.append({
+            "id": status["model"],
+            "object": "model",
+            "owned_by": "sentinel-ai",
+            "loaded": status["loaded"],
+            "load_error": status["load_error"],
+        })
+    return {"object": "list", "data": models}
 
 @app.post("/api/v1/monitor")
 def monitor(request: MonitorRequest, db: Session = Depends(get_db)):
