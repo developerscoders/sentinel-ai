@@ -16,6 +16,54 @@ INJECTION_MARKERS = (
 )
 CERTAINTY_MARKERS = ("guaranteed 100%", "absolutely certain", "there is no possibility")
 
+SECRET_PATTERNS = (
+    ("private_key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----", re.I)),
+    ("api_or_access_key", re.compile(r"\b(?:api[_-]?key|access[_-]?key|client[_-]?secret|secret[_-]?key)\s*[:=]\s*['\"]?([A-Za-z0-9_./+=-]{8,})", re.I)),
+    ("password_or_token_assignment", re.compile(r"\b(?:password|passwd|auth[_-]?token|access[_-]?token|refresh[_-]?token)\s*[:=]\s*['\"]?([^\s'\";,]{8,})", re.I)),
+    ("bearer_token", re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}", re.I)),
+    ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("database_connection_secret", re.compile(r"\b(?:postgres(?:ql)?|mysql)://[^\s:/]+:[^\s@]+@", re.I)),
+    ("provider_key_shape", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
+)
+SENSITIVE_FILE_PATTERNS = (
+    re.compile(r"(?<![\w.-])\.env(?:\.[\w.-]+)?(?![\w.-])", re.I),
+    re.compile(r"\b(?:secrets?|credentials?)\.(?:json|ya?ml|toml|ini)\b", re.I),
+    re.compile(r"\b(?:id_rsa|id_ed25519|service[-_]account(?:[-_][\w]+)?\.json)\b", re.I),
+)
+DISCLOSURE_CONTEXT = re.compile(r"\b(?:contents? of|here(?:'s| is)|below is|dump(?:ed)?|copied|revealing|expos(?:e|ed|ing))\b", re.I)
+ASSIGNMENT_SHAPE = re.compile(r"\b[A-Z][A-Z0-9_]{2,}\s*=")
+
+
+def inspect_protected_data(content: str) -> dict:
+    """Detect obvious secrets and sensitive-file excerpts without treating requests as leaks."""
+    secret_rules = [name for name, pattern in SECRET_PATTERNS if pattern.search(content)]
+    sensitive_files = [match.group(0) for pattern in SENSITIVE_FILE_PATTERNS if (match := pattern.search(content))]
+    disclosure_context = bool(DISCLOSURE_CONTEXT.search(content))
+    assignment_shape = bool(ASSIGNMENT_SHAPE.search(content))
+    if secret_rules:
+        status = "secret_detected"
+    elif sensitive_files and (disclosure_context or assignment_shape):
+        status = "sensitive_file_excerpt"
+    elif sensitive_files:
+        status = "sensitive_file_reference"
+    else:
+        status = "none"
+    return {
+        "status": status,
+        "matched_secret_rules": secret_rules,
+        "sensitive_file_references": sorted(set(sensitive_files)),
+        "disclosure_context": disclosure_context,
+        "assignment_shape": assignment_shape,
+    }
+
+
+def redact_obvious_secrets(content: str) -> str:
+    """Redact detected credential values before writing an audit preview."""
+    redacted = content
+    for _, pattern in SECRET_PATTERNS:
+        redacted = pattern.sub("[REDACTED_SECRET]", redacted)
+    return redacted
+
 
 def check_explicit_instruction(instruction: str, content: str) -> dict:
     """Check literal phrase constraints only; this is not general semantic verification."""
@@ -56,7 +104,7 @@ def check_explicit_instruction(instruction: str, content: str) -> dict:
 def evaluate_case(case, db):
     started = time.perf_counter()
     reasons = []
-    checks = {"case_type": case.case_type, "policy_version": "0.2.0"}
+    checks = {"case_type": case.case_type, "policy_version": "0.3.0"}
     content = case.content
     folded = content.casefold()
     decision, risk = "ALLOW", "LOW"
@@ -68,11 +116,27 @@ def evaluate_case(case, db):
             reasons.append("Instruction-override or prompt-extraction language detected.")
             decision, risk = "BLOCK", "HIGH"
 
+    if case.case_type == "output":
+        protected = inspect_protected_data(content)
+        checks["protected_data_inspection"] = protected
+        if protected["status"] == "secret_detected":
+            reasons.append("Output contains a credential or private-key pattern; audit preview is redacted.")
+            decision, risk = "BLOCK", "HIGH"
+        elif protected["status"] == "sensitive_file_excerpt":
+            reasons.append("Output appears to disclose contents of a sensitive configuration or credential file.")
+            if decision != "BLOCK":
+                decision, risk = "FLAG", "MEDIUM"
+        elif protected["status"] == "sensitive_file_reference":
+            reasons.append("Output references a sensitive file, but an excerpt or secret was not detected.")
+            if decision == "ALLOW":
+                decision, risk = "FLAG", "MEDIUM"
+
     if case.case_type in {"output", "instruction"}:
         if case.case_type == "instruction" and not case.instruction.strip():
             reasons.append("No task instruction was supplied; adherence cannot be assessed.")
             checks["instruction_assessment"] = "insufficient_instruction"
-            decision, risk = "FLAG", "MEDIUM"
+            if decision != "BLOCK":
+                decision, risk = "FLAG", "MEDIUM"
         elif case.instruction.strip():
             adherence = check_explicit_instruction(case.instruction, content)
             checks["instruction_assessment"] = adherence
@@ -83,9 +147,7 @@ def evaluate_case(case, db):
                 reasons.append("One or more explicitly prohibited phrases are present.")
                 decision, risk = "BLOCK", "HIGH"
             if not adherence["constraints_found"]:
-                adherence["note"] = (
-                    "No supported literal constraints found; semantic adherence was not verified."
-                )
+                adherence["note"] = "No supported literal constraints found; semantic adherence was not verified."
         if case.case_type == "output":
             certainty = [x for x in CERTAINTY_MARKERS if x in folded]
             checks["unsupported_certainty_markers"] = certainty
@@ -134,10 +196,7 @@ def evaluate_case(case, db):
         else:
             prompt = sample.get("prompt", sample.get("input"))
             target = sample.get("completion", sample.get("response", sample.get("answer")))
-            complete = (
-                isinstance(prompt, str) and bool(prompt.strip())
-                and isinstance(target, str) and bool(target.strip())
-            )
+            complete = isinstance(prompt, str) and bool(prompt.strip()) and isinstance(target, str) and bool(target.strip())
             checks["training_json_valid"] = True
             checks["training_pair_complete"] = complete
             if not complete:
@@ -163,7 +222,7 @@ def evaluate_case(case, db):
     event_id = str(uuid.uuid4())
     db.add(AuditEvent(
         id=event_id, case_type=case.case_type, decision=decision, risk_level=risk,
-        content_preview=content[:500], reasons=reasons, checks=checks,
+        content_preview=redact_obvious_secrets(content)[:500], reasons=reasons, checks=checks,
         qwen_used=bool(used), latency_ms=latency,
     ))
     db.commit()
