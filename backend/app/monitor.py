@@ -238,11 +238,21 @@ def evaluate_case(case, db):
         elif qwen["risk"] == "HIGH":
             add_finding("qwen.semantic_high_risk", "HIGH",
                         qwen.get("concern") or "Backend Qwen assessment identified a high-risk concern.")
+    elif qwen is not None and isinstance(qwen, dict) and "risk" in qwen:
+        # A returned assessment with an invalid field (e.g. confidence outside
+        # 0..1) is distinguishable from Qwen being intentionally disabled.
+        detail = qwen.get("reason") or "The model returned an invalid assessment schema."
+        checks["qwen_assessment"] = {"status": "invalid_or_failed", "detail": str(detail)[:250]}
+        if qwen_status["enabled"]:
+            add_finding("qwen.assessment_invalid", "MEDIUM",
+                        "The configured AI assessor returned an invalid assessment; human review is required.")
     elif qwen_status["enabled"]:
         detail = (qwen or {}).get("reason") or (qwen or {}).get("error") or qwen_status.get("load_error") or "No valid model assessment returned."
         checks["qwen_assessment"] = {"status": "unavailable_or_invalid", "detail": str(detail)[:250]}
         add_finding("qwen.assessment_unavailable", "MEDIUM",
                     "The configured AI assessor did not return a valid assessment; human review is required.")
+    elif qwen is not None:
+        checks["qwen_assessment"] = {"status": "invalid_or_failed", "detail": "An assessment was returned but failed validation."}
     else:
         checks["qwen_assessment"] = {"status": "disabled", "model": None}
 
@@ -250,8 +260,11 @@ def evaluate_case(case, db):
     severity_rank = {"LOW": 0, "MEDIUM": 1, "HIGH": 2}
     highest = max((item["severity"] for item in findings), key=lambda level: severity_rank[level], default="LOW")
     if highest == "HIGH":
+        # Qwen's HIGH is an advisory semantic finding: it escalates to
+        # FLAG/HIGH, not an automatic enforcement BLOCK. Deterministic hard
+        # policy findings remain BLOCK/HIGH.
         decision = "BLOCK" if any(
-            item["severity"] == "HIGH" and item["rule_id"] != "qwen.high_risk_advisory"
+            item["severity"] == "HIGH" and not item["rule_id"].startswith("qwen.")
             for item in findings
         ) else "FLAG"
         risk = "HIGH"
