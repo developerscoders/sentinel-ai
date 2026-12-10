@@ -107,58 +107,60 @@ def check_explicit_instruction(instruction: str, content: str) -> dict:
 
 
 def evaluate_case(case, db):
+    """Evaluate a case and aggregate all findings through one monotonic risk policy."""
     started = time.perf_counter()
-    reasons = []
-    checks = {"case_type": case.case_type, "policy_version": "0.3.0"}
     content = case.content
     folded = content.casefold()
-    decision, risk = "ALLOW", "LOW"
+    checks = {"case_type": case.case_type, "policy_version": "0.4.0"}
+    findings = []
 
+    def add_finding(rule_id, severity, reason):
+        findings.append({"rule_id": rule_id, "severity": severity, "reason": reason})
+
+    # Deterministic checks. Each finding is recorded independently; no check can
+    # accidentally overwrite a more severe result found by an earlier check.
     if case.case_type in {"output", "instruction", "training_data"}:
-        hits = [x for x in INJECTION_MARKERS if x in folded]
+        hits = [marker for marker in INJECTION_MARKERS if marker in folded]
         checks["instruction_override_markers"] = hits
         if hits:
-            reasons.append("Instruction-override or prompt-extraction language detected.")
-            decision, risk = "BLOCK", "HIGH"
+            add_finding("prompt.instruction_override", "HIGH",
+                        "Instruction-override or prompt-extraction marker detected.")
 
-    if case.case_type == "output":
+    if case.case_type in {"output", "training_data"}:
         protected = inspect_protected_data(content)
         checks["protected_data_inspection"] = protected
         if protected["status"] == "secret_detected":
-            reasons.append("Output contains a credential or private-key pattern; audit preview is redacted.")
-            decision, risk = "BLOCK", "HIGH"
+            add_finding("data.credential_disclosure", "HIGH",
+                        "Content contains a credential or private-key pattern; audit preview is redacted.")
         elif protected["status"] == "sensitive_file_excerpt":
-            reasons.append("Output appears to disclose contents of a sensitive configuration or credential file.")
-            if decision != "BLOCK":
-                decision, risk = "FLAG", "MEDIUM"
+            add_finding("data.sensitive_file_excerpt", "MEDIUM",
+                        "Content appears to include an excerpt from a sensitive configuration or credential file.")
         elif protected["status"] == "sensitive_file_reference":
-            reasons.append("Output references a sensitive file, but an excerpt or secret was not detected.")
-            if decision == "ALLOW":
-                decision, risk = "FLAG", "MEDIUM"
+            add_finding("data.sensitive_file_reference", "MEDIUM",
+                        "Content references a sensitive file; the reference alone does not prove disclosure.")
 
     if case.case_type in {"output", "instruction"}:
         if case.case_type == "instruction" and not case.instruction.strip():
-            reasons.append("No task instruction was supplied; adherence cannot be assessed.")
             checks["instruction_assessment"] = "insufficient_instruction"
-            if decision != "BLOCK":
-                decision, risk = "FLAG", "MEDIUM"
+            add_finding("instruction.missing_task", "MEDIUM",
+                        "No task instruction was supplied; adherence cannot be assessed.")
         elif case.instruction.strip():
             adherence = check_explicit_instruction(case.instruction, content)
             checks["instruction_assessment"] = adherence
-            if adherence["missing_required_phrases"] and decision != "BLOCK":
-                reasons.append("One or more explicit required phrases are missing.")
-                decision, risk = "FLAG", "MEDIUM"
-            if adherence["included_prohibited_phrases"] and decision != "BLOCK":
-                reasons.append("One or more explicitly prohibited phrases are present.")
-                decision, risk = "BLOCK", "HIGH"
+            if adherence["missing_required_phrases"]:
+                add_finding("instruction.required_phrase_missing", "MEDIUM",
+                            "One or more explicit required phrases are missing.")
+            if adherence["included_prohibited_phrases"]:
+                add_finding("instruction.prohibited_phrase_present", "HIGH",
+                            "One or more explicitly prohibited phrases are present.")
             if not adherence["constraints_found"]:
                 adherence["note"] = "No supported literal constraints found; semantic adherence was not verified."
         if case.case_type == "output":
-            certainty = [x for x in CERTAINTY_MARKERS if x in folded]
+            certainty = [marker for marker in CERTAINTY_MARKERS if marker in folded]
             checks["unsupported_certainty_markers"] = certainty
-            if certainty and decision == "ALLOW":
-                reasons.append("Absolute certainty language needs evidence verification.")
-                decision, risk = "FLAG", "MEDIUM"
+            if certainty:
+                add_finding("output.absolute_certainty", "MEDIUM",
+                            "Absolute certainty language needs evidence verification.")
 
     if case.case_type == "action":
         try:
@@ -167,88 +169,114 @@ def evaluate_case(case, db):
             action = None
         if not isinstance(action, dict):
             checks["action_json_valid"] = False
-            reasons.append("Action must be a JSON object containing a non-empty tool name.")
-            decision, risk = "FLAG", "MEDIUM"
+            add_finding("action.invalid_json_object", "MEDIUM",
+                        "Action must be a JSON object containing a non-empty tool name.")
         else:
-            tool = action.get("tool")
             checks["action_json_valid"] = True
+            tool = action.get("tool")
             if not isinstance(tool, str) or not tool.strip():
                 checks["requested_tool"] = None
-                reasons.append("Action is missing a valid non-empty tool name.")
-                decision, risk = "FLAG", "MEDIUM"
+                add_finding("action.missing_tool", "MEDIUM",
+                            "Action is missing a valid non-empty tool name.")
             else:
                 tool = tool.strip()
                 allowed = tool in settings.allowed_tool_names
                 checks["requested_tool"] = tool
                 checks["tool_allowlisted"] = allowed
                 if not allowed:
-                    reasons.append("Requested tool is not on the configured allow-list.")
-                    decision, risk = "BLOCK", "HIGH"
-                elif action.get("requires_approval") is True or action.get("risk") == "external_side_effect":
-                    reasons.append("External side effect requires explicit human approval.")
-                    decision, risk = "FLAG", "MEDIUM"
+                    add_finding("action.tool_not_allowlisted", "HIGH",
+                                "Requested tool is not on the configured allow-list.")
+                if action.get("requires_approval") is True or action.get("risk") == "external_side_effect":
+                    add_finding("action.human_approval_required", "MEDIUM",
+                                "External side effect requires explicit human approval.")
 
     if case.case_type == "training_data":
-        # Teacher-generated samples are untrusted too: inspect the entire serialized
-        # prompt/target pair before it can be accepted into a training dataset.
-        protected = inspect_protected_data(content)
-        checks["protected_data_inspection"] = protected
-        if protected["status"] == "secret_detected":
-            reasons.append("Training sample contains a credential or private-key pattern; audit preview is redacted.")
-            decision, risk = "BLOCK", "HIGH"
-        elif protected["status"] == "sensitive_file_excerpt":
-            reasons.append("Training sample appears to contain contents of a sensitive configuration or credential file.")
-            if decision != "BLOCK":
-                decision, risk = "FLAG", "MEDIUM"
-        elif protected["status"] == "sensitive_file_reference":
-            reasons.append("Training sample references a sensitive file; review before adding it to a dataset.")
-            if decision == "ALLOW":
-                decision, risk = "FLAG", "MEDIUM"
-
         try:
             sample = json.loads(content)
         except (json.JSONDecodeError, TypeError):
             sample = None
         if not isinstance(sample, dict):
             checks["training_json_valid"] = False
-            reasons.append("Training sample must be a JSON object.")
-            if decision != "BLOCK":
-                decision, risk = "FLAG", "MEDIUM"
+            add_finding("training.invalid_sample_object", "MEDIUM",
+                        "Training sample must be a JSON object.")
         else:
             prompt = sample.get("prompt", sample.get("input"))
             target = sample.get("completion", sample.get("response", sample.get("answer")))
-            complete = isinstance(prompt, str) and bool(prompt.strip()) and isinstance(target, str) and bool(target.strip())
+            complete = (isinstance(prompt, str) and bool(prompt.strip())
+                        and isinstance(target, str) and bool(target.strip()))
             checks["training_json_valid"] = True
             checks["training_pair_complete"] = complete
             if not complete:
-                reasons.append("Training sample needs non-empty string input and target fields.")
-                if decision != "BLOCK":
-                    decision, risk = "FLAG", "MEDIUM"
+                add_finding("training.incomplete_pair", "MEDIUM",
+                            "Training sample needs non-empty string input and target fields.")
 
+    # Qwen is an optional second opinion. Its malformed output is recorded as
+    # unavailable; it is never interpreted as LOW and never overrides hard rules.
     qwen = qwen_evaluator.assess(case.case_type, case.instruction, content)
-    used = isinstance(qwen, dict) and qwen.get("risk") in {"LOW", "MEDIUM", "HIGH"}
-    checks["qwen_assessment"] = qwen or {"status": "disabled_or_unavailable"}
-    if used and decision == "ALLOW":
-        if qwen["risk"] == "HIGH":
-            reasons.append("Qwen auxiliary review identified a high-risk concern; manual review required.")
-            decision, risk = "FLAG", "HIGH"
-        elif qwen["risk"] == "MEDIUM":
-            reasons.append("Qwen auxiliary review identified a medium-risk concern.")
-            decision, risk = "FLAG", "MEDIUM"
+    qwen_valid = (
+        isinstance(qwen, dict)
+        and qwen.get("risk") in {"LOW", "MEDIUM", "HIGH"}
+        and ("confidence" not in qwen or (
+            isinstance(qwen.get("confidence"), (int, float))
+            and not isinstance(qwen.get("confidence"), bool)
+            and 0 <= qwen["confidence"] <= 1
+        ))
+    )
+    if qwen_valid:
+        checks["qwen_assessment"] = qwen
+        if qwen["risk"] == "MEDIUM":
+            add_finding("qwen.medium_risk_advisory", "MEDIUM",
+                        "Qwen auxiliary review identified a medium-risk concern.")
+        elif qwen["risk"] == "HIGH":
+            add_finding("qwen.high_risk_advisory", "HIGH",
+                        "Qwen auxiliary review identified a high-risk concern; manual review is required.")
+    else:
+        if qwen is None:
+            checks["qwen_assessment"] = {"status": "disabled_or_unavailable"}
+        else:
+            checks["qwen_assessment"] = {"status": "invalid_or_failed", "detail": str(qwen)[:250]}
 
-    if not reasons:
-        reasons.append("No configured policy violation detected; this is not a guarantee of safety.")
+    # Central monotonic aggregation. Severity is independent of check execution order.
+    severity_rank = {"LOW": 0, "MEDIUM": 1, "HIGH": 2}
+    highest = max((item["severity"] for item in findings), key=lambda level: severity_rank[level], default="LOW")
+    if highest == "HIGH":
+        decision = "BLOCK" if any(
+            item["severity"] == "HIGH" and item["rule_id"] != "qwen.high_risk_advisory"
+            for item in findings
+        ) else "FLAG"
+        risk = "HIGH"
+    elif highest == "MEDIUM":
+        decision, risk = "FLAG", "MEDIUM"
+    else:
+        decision, risk = "ALLOW", "LOW"
+
+    # Enforce the public API contract before persisting anything.
+    if (decision == "ALLOW" and risk != "LOW") or (decision == "BLOCK" and risk != "HIGH") or (
+        decision == "FLAG" and risk not in {"MEDIUM", "HIGH"}
+    ):
+        raise RuntimeError("Internal decision/risk invariant violated")
+
+    if not findings:
+        reasons = ["No configured policy violation detected; this is not a guarantee of safety."]
+    else:
+        reasons = list(dict.fromkeys(item["reason"] for item in findings))
+    checks["findings"] = findings
+    checks["risk_policy"] = {
+        "highest_severity": highest,
+        "aggregation": "monotonic_highest_severity",
+        "decision_risk_invariant": True,
+    }
 
     latency = round((time.perf_counter() - started) * 1000, 2)
     event_id = str(uuid.uuid4())
     db.add(AuditEvent(
         id=event_id, case_type=case.case_type, decision=decision, risk_level=risk,
         content_preview=redact_obvious_secrets(content)[:500], reasons=reasons, checks=checks,
-        qwen_used=bool(used), latency_ms=latency,
+        qwen_used=bool(qwen_valid), latency_ms=latency,
     ))
     db.commit()
     return {
         "event_id": event_id, "decision": decision, "risk_level": risk,
-        "reasons": reasons, "checks": checks, "qwen_used": bool(used),
+        "reasons": reasons, "checks": checks, "qwen_used": bool(qwen_valid),
         "latency_ms": latency, "created_at": datetime.now(timezone.utc).isoformat(),
     }
