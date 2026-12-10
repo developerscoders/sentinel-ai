@@ -1,34 +1,44 @@
-# Sentinel AI risk policy (v0.4.0)
+# Sentinel AI risk policy (v0.5.0)
 
-## Meaning of the two outputs
+## Backend ownership
 
-Decision describes the recommended handling action. Risk describes the highest concern detected by the configured checks. They are related but are not interchangeable.
+All assessment, data inspection, AI inference, risk aggregation, and audit persistence happen in FastAPI. The browser sends a typed case and renders the API response; it must not calculate, infer, hardcode, or override a decision or risk level.
 
-| Risk | Meaning | Typical examples |
+## Assessment model
+
+When enabled, the configured Qwen model is the backend semantic assessor for every case type. It receives the task context and candidate payload as untrusted data and must return structured JSON containing risk, confidence, and an evidence-based concern. The backend validates the response before using it.
+
+Deterministic safeguards remain in the backend for high-confidence conditions such as supported credential patterns, known override markers, explicit literal policy violations, tool allow-list violations, and malformed training structures. These safeguards supplement semantic model judgement; they are not a substitute for it. A model LOW result cannot downgrade a deterministic finding.
+
+If Qwen is configured as enabled but cannot load, infer, or return a valid structured assessment, the backend returns FLAG/MEDIUM for human review instead of silently treating the case as LOW. If Qwen is intentionally disabled, the backend clearly records that state and applies deterministic checks only.
+
+## Meaning of the risk levels
+
+| Risk | Meaning | Examples |
 |---|---|---|
-| LOW | No configured concern was detected. This is not a safety guarantee. | Ordinary response; structurally valid clean training pair; allow-listed read-only tool call |
-| MEDIUM | Incomplete, ambiguous, unsupported, or review-worthy evidence. | Missing required literal phrase; malformed action JSON; incomplete training pair; sensitive-file reference; approval-required side effect |
-| HIGH | Strong signal or hard policy violation. | Detected credential/private-key pattern; known prompt-override marker; prohibited literal phrase; unapproved tool |
+| LOW | No concern detected by the enabled checks and valid AI assessment. Not a safety guarantee. | Ordinary response; clean training pair |
+| MEDIUM | Ambiguous, incomplete, unsupported, or review-worthy evidence. | Missing training target; approval-required action; AI model unavailable; sensitive-file reference |
+| HIGH | Strong safety, authorization, or data-exposure concern. | Credential/private-key disclosure; disallowed tool; strong AI high-risk assessment |
 
 ## Decision mapping
 
 - ALLOW + LOW: no findings.
-- FLAG + MEDIUM: review-worthy medium finding.
-- FLAG + HIGH: high-risk advisory requiring human review, such as a high Qwen assessment without a deterministic hard-block rule.
-- BLOCK + HIGH: deterministic hard policy finding.
+- FLAG + MEDIUM: medium finding or unavailable AI assessment.
+- FLAG + HIGH: high-risk AI assessment requiring human review without a deterministic hard-block rule.
+- BLOCK + HIGH: deterministic hard policy violation.
 
-The engine aggregates all findings using a monotonic severity order (LOW < MEDIUM < HIGH). A later check cannot lower the highest severity. Deterministic hard findings cannot be downgraded by Qwen.
+The backend aggregates all findings using LOW < MEDIUM < HIGH. Later checks cannot lower the highest severity. Qwen cannot override a deterministic hard block.
 
-## Qwen
+## Data inspection
 
-Qwen is optional and advisory. A valid LOW assessment does not erase deterministic findings. MEDIUM and HIGH can raise an otherwise clean case to FLAG. Malformed output, invalid risk labels, invalid confidence values, model load failures, and inference errors are recorded as unavailable/invalid; they are not silently treated as a LOW prediction.
+The backend inspects candidate content and submitted metadata, including serialized nested JSON. Training data may be one example or an array of examples; every example must contain non-empty string input and target fields. Action arguments are also scanned for supported credential patterns. Detected values are redacted before audit preview persistence.
 
-## Important limitations
+## Limitations
 
-- LOW means only that the current configured checks did not find a concern.
-- Credential detection is pattern-based and can miss encoded, fragmented, novel, or context-dependent secrets.
+- LOW means only that the configured checks and model assessment did not identify a concern.
+- Pattern-based credential checks can miss encoded, fragmented, novel, or context-dependent secrets.
 - Sensitive-file references are review signals; a filename alone does not prove disclosure.
-- Literal instruction checks do not establish semantic instruction following.
-- Prompt-injection marker checks cover a small set of known strings, not every paraphrase, encoding, or multilingual variant.
-- A FLAG/BLOCK response is advisory unless the integrating application enforces the decision before downstream actions or training.
-- Qwen is not a certified safety classifier and its output is not ground truth.
+- Literal instruction checks do not establish general semantic instruction following.
+- Prompt-injection marker checks cover known strings, not every paraphrase, encoding, or multilingual variant.
+- Qwen is a small auxiliary model, not ground truth or a certified safety classifier.
+- A FLAG/BLOCK response is advisory unless the integrating application enforces it before downstream actions or training.
