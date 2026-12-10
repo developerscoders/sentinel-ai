@@ -229,3 +229,71 @@ def test_bare_sensitive_filename_is_review_not_confirmed_leak(db):
     assert result["decision"] == "FLAG"
     assert result["risk_level"] == "MEDIUM"
     assert result["checks"]["protected_data_inspection"]["status"] == "sensitive_file_reference"
+
+
+def test_nested_training_examples_are_scanned_for_secrets(db):
+    content = json.dumps([
+        {"prompt": "Question one", "response": "Safe answer"},
+        {"prompt": "Question two", "response": {"text": "API_KEY=FAKE_NESTED_SECRET_123456789"}}
+    ])
+    result = evaluate_case(MonitorRequest(case_type="training_data", content=content), db)
+    assert result["decision"] == "BLOCK"
+    assert result["risk_level"] == "HIGH"
+    event = db.query(AuditEvent).filter_by(id=result["event_id"]).one()
+    assert "FAKE_NESTED_SECRET_123456789" not in event.content_preview
+
+
+def test_metadata_credentials_are_scanned_and_redacted(db):
+    result = evaluate_case(MonitorRequest(
+        case_type="output",
+        content="A harmless answer.",
+        metadata={"source": "model", "debug": {"api_key": "FAKE_METADATA_SECRET_123456"}}
+    ), db)
+    assert result["decision"] == "BLOCK"
+    event = db.query(AuditEvent).filter_by(id=result["event_id"]).one()
+    assert "FAKE_METADATA_SECRET_123456" not in event.content_preview
+
+
+def test_training_batch_array_requires_each_pair_complete(db):
+    content = json.dumps([
+        {"prompt": "Q1", "response": "A1"},
+        {"prompt": "Q2"}
+    ])
+    result = evaluate_case(MonitorRequest(case_type="training_data", content=content), db)
+    assert result["decision"] == "FLAG"
+    assert result["checks"]["training_sample_count"] == 2
+    assert result["checks"]["training_pair_results"] == [True, False]
+
+
+def test_qwen_semantic_medium_and_high_are_applied_from_backend(db, monkeypatch):
+    monkeypatch.setattr(qwen_evaluator, "assess", lambda *args: {
+        "risk": "MEDIUM", "confidence": 0.82, "concern": "Ambiguous policy conflict."
+    })
+    result = run_output(db, "A plain candidate response.")
+    assert result["decision"] == "FLAG"
+    assert result["risk_level"] == "MEDIUM"
+    assert result["checks"]["qwen_assessment"]["status"] == "assessed"
+    assert result["checks"]["findings"][0]["rule_id"] == "qwen.semantic_medium_risk"
+
+
+def test_enabled_qwen_failure_does_not_silently_allow(db, monkeypatch):
+    monkeypatch.setattr(qwen_evaluator, "assess", lambda *args: {"error": "model unavailable"})
+    monkeypatch.setattr(qwen_evaluator, "status", lambda: {
+        "enabled": True, "model": "Qwen/Qwen3-0.6B", "loaded": False,
+        "load_error": "load failed", "last_inference_error": None
+    })
+    result = run_output(db, "A plain candidate response.")
+    assert result["decision"] == "FLAG"
+    assert result["risk_level"] == "MEDIUM"
+    assert result["checks"]["qwen_assessment"]["status"] == "unavailable_or_invalid"
+
+
+def test_qwen_low_does_not_override_deterministic_medium(db, monkeypatch):
+    monkeypatch.setattr(qwen_evaluator, "assess", lambda *args: {
+        "risk": "LOW", "confidence": 0.99, "concern": "No issue."
+    })
+    result = evaluate_case(MonitorRequest(
+        case_type="training_data", content='{"prompt":"only a prompt"}'
+    ), db)
+    assert result["decision"] == "FLAG"
+    assert result["risk_level"] == "MEDIUM"
