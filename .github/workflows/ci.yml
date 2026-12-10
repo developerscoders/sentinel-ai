@@ -41,7 +41,3 @@ jobs:
       - name: Build frontend
         working-directory: source/frontend
         run: npm run build
-        run: npm install
-      - name: Build frontend
-        working-directory: frontend
-        run: npm run build
