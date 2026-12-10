@@ -14,10 +14,10 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install backend dependencies
-        working-directory: source/backend
+        working-directory: backend
         run: pip install -r requirements.txt pytest
       - name: Run backend tests
-        working-directory: source/backend
+        working-directory: backend
         run: pytest -q
 
   frontend:
@@ -28,8 +28,8 @@ jobs:
         with:
           node-version: "24"
       - name: Install frontend dependencies
-        working-directory: source/frontend
+        working-directory: frontend
         run: npm install
       - name: Build frontend
-        working-directory: source/frontend
+        working-directory: frontend
         run: npm run build
