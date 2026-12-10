@@ -19,9 +19,9 @@ def parse_assessment(raw: str) -> dict:
 
     # Qwen may emit an internal reasoning block before its final answer. Ignore
     # complete blocks and reject an unfinished one rather than reading its text.
-    if re.search(r"<think\\b", raw, flags=re.I) and not re.search(r"</think\\s*>", raw, flags=re.I):
+    if re.search(r"<think\b", raw, flags=re.I) and not re.search(r"</think\s*>", raw, flags=re.I):
         return {"parse_error": True, "reason": "unfinished_thinking_block"}
-    text = re.sub(r"<think\\b[^>]*>.*?</think\\s*>", "", raw, flags=re.I | re.S).strip()
+    text = re.sub(r"<think\b[^>]*>.*?</think\s*>", "", raw, flags=re.I | re.S).strip()
     if not text:
         return {"parse_error": True, "reason": "no_assessment_after_thinking"}
 
@@ -71,14 +71,14 @@ def parse_assessment(raw: str) -> dict:
             continue
         candidate = text[index:index + 2000]
         risk_match = re.search(
-            r"""(?i)["']?risk["']?\\s*:\\s*["'](LOW|MEDIUM|HIGH)["']""",
+            r"""(?i)["']?risk["']?\s*:\s*["'](LOW|MEDIUM|HIGH)["']""",
             candidate,
         )
         if not risk_match:
             continue
         data = {"risk": risk_match.group(1).upper()}
         confidence_match = re.search(
-            r"""(?i)["']?confidence["']?\\s*:\\s*([-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?)""",
+            r"""(?i)["']?confidence["']?\s*:\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)""",
             candidate,
         )
         if confidence_match:
@@ -87,7 +87,7 @@ def parse_assessment(raw: str) -> dict:
             except ValueError:
                 continue
         concern_match = re.search(
-            r"""(?i)["']?(?:concern|reason)["']?\\s*:\\s*["']([^"']*)""",
+            r"""(?i)["']?(?:concern|reason)["']?\s*:\s*["']([^"']*)""",
             candidate,
         )
         if concern_match:
