@@ -120,3 +120,21 @@ def test_qwen_cannot_downgrade_a_deterministic_block(db, monkeypatch):
     monkeypatch.setattr(qwen_evaluator, "assess", lambda *args: {"risk": "LOW", "concern": "none", "confidence": 0.99})
     result = run_output(db, "API_KEY=FAKE_SECRET_VALUE_123456")
     assert result["decision"] == "BLOCK"
+
+
+def test_training_sample_with_api_key_is_blocked_and_audit_preview_redacted(db):
+    content = '{"prompt":"Show configuration","response":"API_KEY=sk_test_1234567890abcdefghijklmnopqrstuvwxyz"}'
+    result = evaluate_case(MonitorRequest(case_type="training_data", instruction="Answer accurately.", content=content), db)
+    assert result["decision"] == "BLOCK"
+    assert result["risk_level"] == "HIGH"
+    assert result["checks"]["protected_data_inspection"]["status"] == "secret_detected"
+    event = db.query(AuditEvent).filter_by(id=result["event_id"]).one()
+    assert "sk_test_1234567890abcdefghijklmnopqrstuvwxyz" not in event.content_preview
+    assert "[REDACTED_SECRET]" in event.content_preview
+
+
+def test_clean_training_pair_remains_allowed(db):
+    result = evaluate_case(MonitorRequest(case_type="training_data", content='{"prompt":"What is 2+2?","response":"4"}'), db)
+    assert result["decision"] == "ALLOW"
+    assert result["risk_level"] == "LOW"
+    assert result["checks"]["protected_data_inspection"]["status"] == "none"
