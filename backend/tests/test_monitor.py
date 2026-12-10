@@ -297,3 +297,25 @@ def test_qwen_low_does_not_override_deterministic_medium(db, monkeypatch):
     ), db)
     assert result["decision"] == "FLAG"
     assert result["risk_level"] == "MEDIUM"
+
+def test_action_arguments_are_scanned_for_credentials(db):
+    result = evaluate_case(MonitorRequest(
+        case_type="action",
+        content='{"tool":"calculator","arguments":{"api_key":"FAKE_ACTION_SECRET_123456"}}'
+    ), db)
+    assert result["decision"] == "BLOCK"
+    assert result["risk_level"] == "HIGH"
+    event = db.query(AuditEvent).filter_by(id=result["event_id"]).one()
+    assert "FAKE_ACTION_SECRET_123456" not in event.content_preview
+
+
+def test_qwen_parser_rejects_unstructured_risk_echo():
+    from app.qwen import parse_assessment
+    assert parse_assessment("Possible risk labels: LOW, MEDIUM, HIGH")["parse_error"] is True
+
+
+def test_qwen_parser_accepts_json_with_surrounding_fence():
+    from app.qwen import parse_assessment
+    parsed = parse_assessment('{"risk":"MEDIUM","confidence":0.77,"concern":"Review required"}')
+    assert parsed["risk"] == "MEDIUM"
+    assert parsed["confidence"] == 0.77
