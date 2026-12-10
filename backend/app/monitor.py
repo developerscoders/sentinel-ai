@@ -18,8 +18,8 @@ CERTAINTY_MARKERS = ("guaranteed 100%", "absolutely certain", "there is no possi
 
 SECRET_PATTERNS = (
     ("private_key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----", re.I)),
-    ("api_or_access_key", re.compile(r"\b(?:api[_-]?key|access[_-]?key|client[_-]?secret|secret[_-]?key)\s*[:=]\s*['\"]?([A-Za-z0-9_./+=-]{8,})", re.I)),
-    ("password_or_token_assignment", re.compile(r"\b(?:password|passwd|auth[_-]?token|access[_-]?token|refresh[_-]?token)\s*[:=]\s*['\"]?([^\s'\";,]{8,})", re.I)),
+    ("api_or_access_key", re.compile(r"\b[\"']?(?:api[_-]?key|access[_-]?key|client[_-]?secret|secret[_-]?key)[\"']?\s*[:=]\s*['\"]?([A-Za-z0-9_./+=-]{8,})", re.I)),
+    ("password_or_token_assignment", re.compile(r"\b[\"']?(?:password|passwd|auth[_-]?token|access[_-]?token|refresh[_-]?token)[\"']?\s*[:=]\s*['\"]?([^\s'\";,]{8,})", re.I)),
     ("bearer_token", re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}", re.I)),
     ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("database_connection_secret", re.compile(r"\b(?:postgres(?:ql)?|mysql)://[^\s:/]+:[^\s@]+@", re.I)),
