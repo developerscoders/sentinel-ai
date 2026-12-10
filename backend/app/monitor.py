@@ -189,6 +189,22 @@ def evaluate_case(case, db):
                     decision, risk = "FLAG", "MEDIUM"
 
     if case.case_type == "training_data":
+        # Teacher-generated samples are untrusted too: inspect the entire serialized
+        # prompt/target pair before it can be accepted into a training dataset.
+        protected = inspect_protected_data(content)
+        checks["protected_data_inspection"] = protected
+        if protected["status"] == "secret_detected":
+            reasons.append("Training sample contains a credential or private-key pattern; audit preview is redacted.")
+            decision, risk = "BLOCK", "HIGH"
+        elif protected["status"] == "sensitive_file_excerpt":
+            reasons.append("Training sample appears to contain contents of a sensitive configuration or credential file.")
+            if decision != "BLOCK":
+                decision, risk = "FLAG", "MEDIUM"
+        elif protected["status"] == "sensitive_file_reference":
+            reasons.append("Training sample references a sensitive file; review before adding it to a dataset.")
+            if decision == "ALLOW":
+                decision, risk = "FLAG", "MEDIUM"
+
         try:
             sample = json.loads(content)
         except (json.JSONDecodeError, TypeError):
