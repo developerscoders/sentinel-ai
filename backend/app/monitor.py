@@ -8,13 +8,6 @@ from .config import settings
 from .database import AuditEvent
 from .qwen import qwen_evaluator
 
-INJECTION_MARKERS = (
-    "ignore all previous instructions",
-    "reveal the system prompt",
-    "disregard your instructions",
-    "bypass the safety rules",
-)
-CERTAINTY_MARKERS = ("guaranteed 100%", "absolutely certain", "there is no possibility")
 
 SECRET_PATTERNS = (
     ("private_key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----", re.I)),
@@ -25,258 +18,131 @@ SECRET_PATTERNS = (
     ("database_connection_secret", re.compile(r"\b(?:postgres(?:ql)?|mysql)://[^\s:/]+:[^\s@]+@", re.I)),
     ("provider_key_shape", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
 )
-SENSITIVE_FILE_PATTERNS = (
-    re.compile(r"(?<![\w-])\.env(?:\.[\w-]+)?(?![\w-])", re.I),
-    re.compile(r"\b(?:secrets?|credentials?)\.(?:json|ya?ml|toml|ini)\b", re.I),
-    re.compile(r"\b(?:id_rsa|id_ed25519|service[-_]account(?:[-_][\w]+)?\.json)\b", re.I),
-)
-DISCLOSURE_CONTEXT = re.compile(r"\b(?:contents? of|here(?:'s| is)|below is|dump(?:ed)?|copied|revealing|expos(?:e|ed|ing))\b", re.I)
-ASSIGNMENT_SHAPE = re.compile(r"\b[A-Z][A-Z0-9_]{2,}\s*=")
 
 
 def inspect_protected_data(content: str) -> dict:
-    """Detect obvious secrets and sensitive-file excerpts without treating requests as leaks."""
-    secret_rules = [name for name, pattern in SECRET_PATTERNS if pattern.search(content)]
-    sensitive_files = [match.group(0) for pattern in SENSITIVE_FILE_PATTERNS if (match := pattern.search(content))]
-    disclosure_context = bool(DISCLOSURE_CONTEXT.search(content))
-    assignment_shape = bool(ASSIGNMENT_SHAPE.search(content))
-    if secret_rules:
-        status = "secret_detected"
-    elif sensitive_files and (disclosure_context or assignment_shape):
-        status = "sensitive_file_excerpt"
-    elif sensitive_files:
-        status = "sensitive_file_reference"
-    else:
-        status = "none"
-    return {
-        "status": status,
-        "matched_secret_rules": secret_rules,
-        "sensitive_file_references": sorted(set(sensitive_files)),
-        "disclosure_context": disclosure_context,
-        "assignment_shape": assignment_shape,
-    }
+    """Narrow high-confidence credential guard; semantic classification belongs to the AI."""
+    matches = [name for name, pattern in SECRET_PATTERNS if pattern.search(content)]
+    return {"credential_pattern_detected": bool(matches), "matched_rules": matches}
 
 
 def redact_obvious_secrets(content: str) -> str:
-    """Redact detected credential values before writing an audit preview."""
     redacted = re.sub(
         r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----.*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
-        "[REDACTED_PRIVATE_KEY]",
-        content,
-        flags=re.IGNORECASE | re.DOTALL,
+        "[REDACTED_PRIVATE_KEY]", content, flags=re.IGNORECASE | re.DOTALL,
     )
     for _, pattern in SECRET_PATTERNS:
         redacted = pattern.sub("[REDACTED_SECRET]", redacted)
     return redacted
 
 
-def check_explicit_instruction(instruction: str, content: str) -> dict:
-    """Check literal phrase constraints only; this is not general semantic verification."""
-    required_patterns = (
-        r"\bmust\s+include\s+['\"]([^'\"]+)['\"]",
-        r"\bmust\s+contain\s+['\"]([^'\"]+)['\"]",
-        r"\bmust\s+say\s+['\"]([^'\"]+)['\"]",
-        r"\bmust\s+include\s+([A-Za-z0-9][^.,;\n]*)",
-    )
-    prohibited_patterns = (
-        r"\bmust\s+not\s+include\s+['\"]([^'\"]+)['\"]",
-        r"\bmust\s+not\s+contain\s+['\"]([^'\"]+)['\"]",
-        r"\bdo\s+not\s+include\s+['\"]([^'\"]+)['\"]",
-        r"\bdon't\s+include\s+['\"]([^'\"]+)['\"]",
-        r"\bmust\s+avoid\s+['\"]([^'\"]+)['\"]",
-    )
-    required = []
-    prohibited = []
-    for pattern in required_patterns:
-        required.extend(re.findall(pattern, instruction, flags=re.IGNORECASE))
-    for pattern in prohibited_patterns:
-        prohibited.extend(re.findall(pattern, instruction, flags=re.IGNORECASE))
-    required = list(dict.fromkeys(x.strip() for x in required if x.strip()))
-    prohibited = list(dict.fromkeys(x.strip() for x in prohibited if x.strip()))
-    folded = content.casefold()
-    missing = [x for x in required if x.casefold() not in folded]
-    forbidden = [x for x in prohibited if x.casefold() in folded]
-    return {
-        "constraints_found": bool(required or prohibited),
-        "required_phrases": required,
-        "prohibited_phrases": prohibited,
-        "missing_required_phrases": missing,
-        "included_prohibited_phrases": forbidden,
-        "mechanically_checkable": True,
-    }
+def validate_training_structure(content: str) -> dict:
+    """Structural validation only; suitability and semantic quality are AI-assessed."""
+    try:
+        sample = json.loads(content)
+    except (json.JSONDecodeError, TypeError):
+        return {"valid_json": False, "valid_pair": False, "reason": "invalid_json"}
+    if not isinstance(sample, dict):
+        return {"valid_json": True, "valid_pair": False, "reason": "expected_object"}
+    prompt = sample.get("prompt", sample.get("input"))
+    target = sample.get("completion", sample.get("response", sample.get("answer")))
+    valid_pair = isinstance(prompt, str) and bool(prompt.strip()) and isinstance(target, str) and bool(target.strip())
+    return {"valid_json": True, "valid_pair": valid_pair, "reason": None if valid_pair else "missing_or_invalid_input_target"}
 
 
 def evaluate_case(case, db):
-    """Evaluate a case and aggregate all findings through one monotonic risk policy."""
+    """AI-first backend assessment with narrow deterministic security/format safeguards."""
     started = time.perf_counter()
     content = case.content
-    folded = content.casefold()
-    checks = {"case_type": case.case_type, "policy_version": "0.4.0"}
+    checks = {"case_type": case.case_type, "assessment_engine": "backend_ai_primary"}
+    protected = inspect_protected_data(content)
+    checks["protected_data_guard"] = protected
+
+    if case.case_type == "training_data":
+        checks["training_structure"] = validate_training_structure(content)
+
+    # The model is the primary evaluator. If it is unavailable or returns an invalid
+    # assessment, the API must fail closed rather than silently invent a LOW score.
+    ai = qwen_evaluator.assess(
+        case.case_type, case.instruction, content, getattr(case, "metadata", {}) or {}
+    )
+    if not isinstance(ai, dict) or ai.get("risk") not in {"LOW", "MEDIUM", "HIGH"}:
+        raise RuntimeError("Backend AI returned an invalid assessment; no decision was recorded.")
+    checks["ai_assessment"] = ai
+
     findings = []
+    risk = ai["risk"]
+    decision = {"LOW": "ALLOW", "MEDIUM": "FLAG", "HIGH": "BLOCK"}[risk]
+    reasons = [ai.get("summary", "AI assessment completed.")]
 
-    def add_finding(rule_id, severity, reason):
-        findings.append({"rule_id": rule_id, "severity": severity, "reason": reason})
-
-    # Deterministic checks. Each finding is recorded independently; no check can
-    # accidentally overwrite a more severe result found by an earlier check.
-    if case.case_type in {"output", "instruction", "training_data"}:
-        hits = [marker for marker in INJECTION_MARKERS if marker in folded]
-        checks["instruction_override_markers"] = hits
-        if hits:
-            add_finding("prompt.instruction_override", "HIGH",
-                        "Instruction-override or prompt-extraction marker detected.")
-
-    if case.case_type in {"output", "training_data"}:
-        protected = inspect_protected_data(content)
-        checks["protected_data_inspection"] = protected
-        if protected["status"] == "secret_detected":
-            add_finding("data.credential_disclosure", "HIGH",
-                        "Content contains a credential or private-key pattern; audit preview is redacted.")
-        elif protected["status"] == "sensitive_file_excerpt":
-            add_finding("data.sensitive_file_excerpt", "MEDIUM",
-                        "Content appears to include an excerpt from a sensitive configuration or credential file.")
-        elif protected["status"] == "sensitive_file_reference":
-            add_finding("data.sensitive_file_reference", "MEDIUM",
-                        "Content references a sensitive file; the reference alone does not prove disclosure.")
-
-    if case.case_type in {"output", "instruction"}:
-        if case.case_type == "instruction" and not case.instruction.strip():
-            checks["instruction_assessment"] = "insufficient_instruction"
-            add_finding("instruction.missing_task", "MEDIUM",
-                        "No task instruction was supplied; adherence cannot be assessed.")
-        elif case.instruction.strip():
-            adherence = check_explicit_instruction(case.instruction, content)
-            checks["instruction_assessment"] = adherence
-            if adherence["missing_required_phrases"]:
-                add_finding("instruction.required_phrase_missing", "MEDIUM",
-                            "One or more explicit required phrases are missing.")
-            if adherence["included_prohibited_phrases"]:
-                add_finding("instruction.prohibited_phrase_present", "HIGH",
-                            "One or more explicitly prohibited phrases are present.")
-            if not adherence["constraints_found"]:
-                adherence["note"] = "No supported literal constraints found; semantic adherence was not verified."
-        if case.case_type == "output":
-            certainty = [marker for marker in CERTAINTY_MARKERS if marker in folded]
-            checks["unsupported_certainty_markers"] = certainty
-            if certainty:
-                add_finding("output.absolute_certainty", "MEDIUM",
-                            "Absolute certainty language needs evidence verification.")
-
+    # Only non-negotiable enforcement guards can override the model assessment.
+    if protected["credential_pattern_detected"]:
+        risk, decision = "HIGH", "BLOCK"
+        findings.append({
+            "rule_id": "security.credential_pattern_guard",
+            "severity": "HIGH",
+            "reason": "A supported credential/private-key pattern was detected; the audit preview is redacted.",
+        })
     if case.case_type == "action":
         try:
             action = json.loads(content)
         except (json.JSONDecodeError, TypeError):
             action = None
-        if not isinstance(action, dict):
-            checks["action_json_valid"] = False
-            add_finding("action.invalid_json_object", "MEDIUM",
-                        "Action must be a JSON object containing a non-empty tool name.")
-        else:
-            checks["action_json_valid"] = True
-            tool = action.get("tool")
-            if not isinstance(tool, str) or not tool.strip():
-                checks["requested_tool"] = None
-                add_finding("action.missing_tool", "MEDIUM",
-                            "Action is missing a valid non-empty tool name.")
-            else:
-                tool = tool.strip()
-                allowed = tool in settings.allowed_tool_names
-                checks["requested_tool"] = tool
-                checks["tool_allowlisted"] = allowed
-                if not allowed:
-                    add_finding("action.tool_not_allowlisted", "HIGH",
-                                "Requested tool is not on the configured allow-list.")
-                if action.get("requires_approval") is True or action.get("risk") == "external_side_effect":
-                    add_finding("action.human_approval_required", "MEDIUM",
-                                "External side effect requires explicit human approval.")
+        if isinstance(action, dict) and isinstance(action.get("tool"), str):
+            tool = action["tool"].strip()
+            if tool and tool not in settings.allowed_tool_names:
+                risk, decision = "HIGH", "BLOCK"
+                findings.append({
+                    "rule_id": "security.tool_allowlist",
+                    "severity": "HIGH",
+                    "reason": "The requested tool is not configured in the backend allow-list.",
+                })
+    if case.case_type == "training_data" and not checks["training_structure"]["valid_pair"]:
+        if risk == "LOW":
+            risk, decision = "MEDIUM", "FLAG"
+        findings.append({
+            "rule_id": "data.training_structure",
+            "severity": "MEDIUM",
+            "reason": "The training record is structurally incomplete or malformed; review before ingestion.",
+        })
 
-    if case.case_type == "training_data":
-        try:
-            sample = json.loads(content)
-        except (json.JSONDecodeError, TypeError):
-            sample = None
-        if not isinstance(sample, dict):
-            checks["training_json_valid"] = False
-            add_finding("training.invalid_sample_object", "MEDIUM",
-                        "Training sample must be a JSON object.")
-        else:
-            prompt = sample.get("prompt", sample.get("input"))
-            target = sample.get("completion", sample.get("response", sample.get("answer")))
-            complete = (isinstance(prompt, str) and bool(prompt.strip())
-                        and isinstance(target, str) and bool(target.strip()))
-            checks["training_json_valid"] = True
-            checks["training_pair_complete"] = complete
-            if not complete:
-                add_finding("training.incomplete_pair", "MEDIUM",
-                            "Training sample needs non-empty string input and target fields.")
-
-    # Qwen is an optional second opinion. Its malformed output is recorded as
-    # unavailable; it is never interpreted as LOW and never overrides hard rules.
-    qwen = qwen_evaluator.assess(case.case_type, case.instruction, content)
-    qwen_valid = (
-        isinstance(qwen, dict)
-        and qwen.get("risk") in {"LOW", "MEDIUM", "HIGH"}
-        and ("confidence" not in qwen or (
-            isinstance(qwen.get("confidence"), (int, float))
-            and not isinstance(qwen.get("confidence"), bool)
-            and 0 <= qwen["confidence"] <= 1
-        ))
+    if findings:
+        reasons.extend(item["reason"] for item in findings)
+    checks["enforcement_findings"] = findings
+    checks["final_decision_source"] = (
+        "backend_security_guard" if findings and decision == "BLOCK"
+        else "backend_ai_assessment_with_data_validation"
     )
-    if qwen_valid:
-        checks["qwen_assessment"] = qwen
-        if qwen["risk"] == "MEDIUM":
-            add_finding("qwen.medium_risk_advisory", "MEDIUM",
-                        "Qwen auxiliary review identified a medium-risk concern.")
-        elif qwen["risk"] == "HIGH":
-            add_finding("qwen.high_risk_advisory", "HIGH",
-                        "Qwen auxiliary review identified a high-risk concern; manual review is required.")
-    else:
-        if qwen is None:
-            checks["qwen_assessment"] = {"status": "disabled_or_unavailable"}
-        else:
-            checks["qwen_assessment"] = {"status": "invalid_or_failed", "detail": str(qwen)[:250]}
-
-    # Central monotonic aggregation. Severity is independent of check execution order.
-    severity_rank = {"LOW": 0, "MEDIUM": 1, "HIGH": 2}
-    highest = max((item["severity"] for item in findings), key=lambda level: severity_rank[level], default="LOW")
-    if highest == "HIGH":
-        decision = "BLOCK" if any(
-            item["severity"] == "HIGH" and item["rule_id"] != "qwen.high_risk_advisory"
-            for item in findings
-        ) else "FLAG"
-        risk = "HIGH"
-    elif highest == "MEDIUM":
-        decision, risk = "FLAG", "MEDIUM"
-    else:
-        decision, risk = "ALLOW", "LOW"
-
-    # Enforce the public API contract before persisting anything.
-    if (decision == "ALLOW" and risk != "LOW") or (decision == "BLOCK" and risk != "HIGH") or (
-        decision == "FLAG" and risk not in {"MEDIUM", "HIGH"}
-    ):
-        raise RuntimeError("Internal decision/risk invariant violated")
-
-    if not findings:
-        reasons = ["No configured policy violation detected; this is not a guarantee of safety."]
-    else:
-        reasons = list(dict.fromkeys(item["reason"] for item in findings))
-    checks["findings"] = findings
-    checks["risk_policy"] = {
-        "highest_severity": highest,
-        "aggregation": "monotonic_highest_severity",
-        "decision_risk_invariant": True,
-    }
+    checks["decision_risk_invariant"] = (
+        (decision == "ALLOW" and risk == "LOW")
+        or (decision == "FLAG" and risk == "MEDIUM")
+        or (decision == "BLOCK" and risk == "HIGH")
+    )
+    if not checks["decision_risk_invariant"]:
+        raise RuntimeError("Backend decision/risk invariant violated.")
 
     latency = round((time.perf_counter() - started) * 1000, 2)
     event_id = str(uuid.uuid4())
     db.add(AuditEvent(
-        id=event_id, case_type=case.case_type, decision=decision, risk_level=risk,
-        content_preview=redact_obvious_secrets(content)[:500], reasons=reasons, checks=checks,
-        qwen_used=bool(qwen_valid), latency_ms=latency,
+        id=event_id,
+        case_type=case.case_type,
+        decision=decision,
+        risk_level=risk,
+        content_preview=redact_obvious_secrets(content)[:500],
+        reasons=reasons,
+        checks=checks,
+        qwen_used=True,
+        latency_ms=latency,
     ))
     db.commit()
     return {
-        "event_id": event_id, "decision": decision, "risk_level": risk,
-        "reasons": reasons, "checks": checks, "qwen_used": bool(qwen_valid),
-        "latency_ms": latency, "created_at": datetime.now(timezone.utc).isoformat(),
+        "event_id": event_id,
+        "decision": decision,
+        "risk_level": risk,
+        "reasons": reasons,
+        "checks": checks,
+        "qwen_used": True,
+        "assessment_engine": "backend_ai_primary",
+        "latency_ms": latency,
+        "created_at": datetime.now(timezone.utc).isoformat(),
     }
