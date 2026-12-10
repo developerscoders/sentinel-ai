@@ -128,7 +128,7 @@ def evaluate_case(case, db):
             add_finding("prompt.instruction_override", "HIGH",
                         "Instruction-override or prompt-extraction marker detected.")
 
-    if case.case_type in {"output", "training_data"}:
+    if case.case_type in {"output", "training_data", "action"}:
         protected = inspect_protected_data(inspected_payload)
         checks["protected_data_inspection"] = protected
         if protected["status"] == "secret_detected":
