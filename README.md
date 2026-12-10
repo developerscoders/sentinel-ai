@@ -45,7 +45,7 @@ API: GET /health, GET /api/v1/overview, GET /api/v1/audit, POST /api/v1/monitor,
 
 These are narrow pattern checks. They do not discover arbitrary secrets, determine whether every referenced file is private, or understand every possible exfiltration attempt. Do not use real secrets in the demo.
 
-## Architecture
+## Risk policy\nSee [docs/RISK_POLICY.md](docs/RISK_POLICY.md) for the decision/risk contract, severity aggregation, Qwen handling, and limitations. The API returns LOW, MEDIUM, or HIGH from the highest recorded finding; the dashboard displays that API value rather than calculating its own risk.\n\n## Architecture
 AI app → FastAPI → deterministic policy checks + optional Qwen assessment → ALLOW / FLAG / BLOCK → SQLite audit trail.
 
 The deterministic policy layer is authoritative. Qwen is an auxiliary reviewer and cannot override a hard policy block.
