@@ -34,7 +34,7 @@ jobs:
           curl -L --fail --silent --show-error https://github.com/developerscoders/sentinel-ai/archive/refs/heads/main.tar.gz | tar -xz --strip-components=1 -C source
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
       - name: Install frontend dependencies
         working-directory: source/frontend
         run: npm install
