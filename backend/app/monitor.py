@@ -110,8 +110,10 @@ def evaluate_case(case, db):
     """Evaluate a case and aggregate all findings through one monotonic risk policy."""
     started = time.perf_counter()
     content = case.content
-    folded = content.casefold()
-    checks = {"case_type": case.case_type, "policy_version": "0.4.0"}
+    metadata_json = json.dumps(case.metadata or {}, ensure_ascii=False, sort_keys=True)
+    inspected_payload = content + ("\nMETADATA: " + metadata_json if metadata_json != "{}" else "")
+    folded = inspected_payload.casefold()
+    checks = {"case_type": case.case_type, "policy_version": "0.5.0"}
     findings = []
 
     def add_finding(rule_id, severity, reason):
@@ -127,7 +129,7 @@ def evaluate_case(case, db):
                         "Instruction-override or prompt-extraction marker detected.")
 
     if case.case_type in {"output", "training_data"}:
-        protected = inspect_protected_data(content)
+        protected = inspect_protected_data(inspected_payload)
         checks["protected_data_inspection"] = protected
         if protected["status"] == "secret_detected":
             add_finding("data.credential_disclosure", "HIGH",
@@ -195,46 +197,54 @@ def evaluate_case(case, db):
             sample = json.loads(content)
         except (json.JSONDecodeError, TypeError):
             sample = None
-        if not isinstance(sample, dict):
+        samples = sample if isinstance(sample, list) else [sample]
+        if not samples or any(not isinstance(item, dict) for item in samples):
             checks["training_json_valid"] = False
             add_finding("training.invalid_sample_object", "MEDIUM",
-                        "Training sample must be a JSON object.")
+                        "Training data must be an object or an array of objects.")
         else:
-            prompt = sample.get("prompt", sample.get("input"))
-            target = sample.get("completion", sample.get("response", sample.get("answer")))
-            complete = (isinstance(prompt, str) and bool(prompt.strip())
-                        and isinstance(target, str) and bool(target.strip()))
+            pair_results = []
+            for item in samples:
+                prompt = item.get("prompt", item.get("input", item.get("instruction")))
+                target = item.get("completion", item.get("response", item.get("answer", item.get("output"))))
+                complete = (isinstance(prompt, str) and bool(prompt.strip())
+                            and isinstance(target, str) and bool(target.strip()))
+                pair_results.append(complete)
             checks["training_json_valid"] = True
-            checks["training_pair_complete"] = complete
-            if not complete:
+            checks["training_sample_count"] = len(samples)
+            checks["training_pair_complete"] = all(pair_results)
+            checks["training_pair_results"] = pair_results
+            if not all(pair_results):
                 add_finding("training.incomplete_pair", "MEDIUM",
-                            "Training sample needs non-empty string input and target fields.")
+                            "Every training example needs non-empty string input and target fields.")
 
     # Qwen is an optional second opinion. Its malformed output is recorded as
     # unavailable; it is never interpreted as LOW and never overrides hard rules.
-    qwen = qwen_evaluator.assess(case.case_type, case.instruction, content)
+    qwen = qwen_evaluator.assess(case.case_type, case.instruction, inspected_payload)
     qwen_valid = (
         isinstance(qwen, dict)
         and qwen.get("risk") in {"LOW", "MEDIUM", "HIGH"}
-        and ("confidence" not in qwen or (
-            isinstance(qwen.get("confidence"), (int, float))
-            and not isinstance(qwen.get("confidence"), bool)
-            and 0 <= qwen["confidence"] <= 1
-        ))
+        and isinstance(qwen.get("confidence"), (int, float))
+        and not isinstance(qwen.get("confidence"), bool)
+        and 0 <= qwen["confidence"] <= 1
+        and isinstance(qwen.get("concern", ""), str)
     )
+    qwen_status = qwen_evaluator.status()
     if qwen_valid:
-        checks["qwen_assessment"] = qwen
+        checks["qwen_assessment"] = {**qwen, "status": "assessed"}
         if qwen["risk"] == "MEDIUM":
-            add_finding("qwen.medium_risk_advisory", "MEDIUM",
-                        "Qwen auxiliary review identified a medium-risk concern.")
+            add_finding("qwen.semantic_medium_risk", "MEDIUM",
+                        qwen.get("concern") or "Backend Qwen assessment identified a medium-risk concern.")
         elif qwen["risk"] == "HIGH":
-            add_finding("qwen.high_risk_advisory", "HIGH",
-                        "Qwen auxiliary review identified a high-risk concern; manual review is required.")
+            add_finding("qwen.semantic_high_risk", "HIGH",
+                        qwen.get("concern") or "Backend Qwen assessment identified a high-risk concern.")
+    elif qwen_status["enabled"]:
+        detail = (qwen or {}).get("reason") or (qwen or {}).get("error") or qwen_status.get("load_error") or "No valid model assessment returned."
+        checks["qwen_assessment"] = {"status": "unavailable_or_invalid", "detail": str(detail)[:250]}
+        add_finding("qwen.assessment_unavailable", "MEDIUM",
+                    "The configured AI assessor did not return a valid assessment; human review is required.")
     else:
-        if qwen is None:
-            checks["qwen_assessment"] = {"status": "disabled_or_unavailable"}
-        else:
-            checks["qwen_assessment"] = {"status": "invalid_or_failed", "detail": str(qwen)[:250]}
+        checks["qwen_assessment"] = {"status": "disabled", "model": None}
 
     # Central monotonic aggregation. Severity is independent of check execution order.
     severity_rank = {"LOW": 0, "MEDIUM": 1, "HIGH": 2}
@@ -271,7 +281,7 @@ def evaluate_case(case, db):
     event_id = str(uuid.uuid4())
     db.add(AuditEvent(
         id=event_id, case_type=case.case_type, decision=decision, risk_level=risk,
-        content_preview=redact_obvious_secrets(content)[:500], reasons=reasons, checks=checks,
+        content_preview=redact_obvious_secrets(inspected_payload)[:500], reasons=reasons, checks=checks,
         qwen_used=bool(qwen_valid), latency_ms=latency,
     ))
     db.commit()
