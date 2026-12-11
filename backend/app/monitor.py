@@ -218,8 +218,8 @@ def evaluate_case(case, db):
                 add_finding("training.incomplete_pair", "MEDIUM",
                             "Every training example needs non-empty string input and target fields.")
 
-    # Qwen is an optional second opinion. Its malformed output is recorded as
-    # unavailable; it is never interpreted as LOW and never overrides hard rules.
+    # Qwen is the configured semantic assessor. Invalid/unavailable output is
+    # surfaced consistently for human review; deterministic hard rules remain authoritative.
     qwen = qwen_evaluator.assess(case.case_type, case.instruction, inspected_payload)
     qwen_valid = (
         isinstance(qwen, dict)
@@ -238,21 +238,11 @@ def evaluate_case(case, db):
         elif qwen["risk"] == "HIGH":
             add_finding("qwen.semantic_high_risk", "HIGH",
                         qwen.get("concern") or "Backend Qwen assessment identified a high-risk concern.")
-    elif qwen is not None and isinstance(qwen, dict) and "risk" in qwen:
-        # A returned assessment with an invalid field (e.g. confidence outside
-        # 0..1) is distinguishable from Qwen being intentionally disabled.
-        detail = qwen.get("reason") or "The model returned an invalid assessment schema."
-        checks["qwen_assessment"] = {"status": "invalid_or_failed", "detail": str(detail)[:250]}
-        if qwen_status["enabled"]:
-            add_finding("qwen.assessment_invalid", "MEDIUM",
-                        "The configured AI assessor returned an invalid assessment; human review is required.")
     elif qwen_status["enabled"]:
-        detail = (qwen or {}).get("reason") or (qwen or {}).get("error") or qwen_status.get("load_error") or "No valid model assessment returned."
+        detail = (qwen or {}).get("reason") or (qwen or {}).get("error") or qwen_status.get("last_inference_error") or qwen_status.get("load_error") or "No valid model assessment returned."
         checks["qwen_assessment"] = {"status": "unavailable_or_invalid", "detail": str(detail)[:250]}
         add_finding("qwen.assessment_unavailable", "MEDIUM",
-                    "The configured AI assessor did not return a valid assessment; human review is required.")
-    elif qwen is not None:
-        checks["qwen_assessment"] = {"status": "invalid_or_failed", "detail": "An assessment was returned but failed validation."}
+                    "The configured semantic assessor did not return a valid assessment; human review is required.")
     else:
         checks["qwen_assessment"] = {"status": "disabled", "model": None}
 
