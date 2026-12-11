@@ -62,7 +62,7 @@ def parse_assessment(raw: str) -> dict:
             elif char == quote:
                 in_string = False
             continue
-        if char == '"' or char == "'":
+        if depth > 0 and (char == '"' or char == "'"):
             in_string = True
             quote = char
         elif char == "{":
