@@ -10,31 +10,53 @@ def test_clean_json():
 
 
 def test_json_inside_prose_and_fence():
-    assert risk('Here it is:\n```json\n{"risk": "medium", "concern": "x"}\n```') == "MEDIUM"
+    raw = 'Here it\'s:\n```json\n{"risk": "medium", "concern": "x", "confidence": 0.8}\n```'
+    assert risk(raw) == "MEDIUM"
 
 
 def test_verdict_inside_the_thinking_block_is_ignored():
-    raw = '<think>Draft: {"risk": "LOW"}. No, it overrides the task.</think>\n{"risk":"HIGH","concern":"x"}'
+    raw = '<think>Draft: {"risk": "LOW", "confidence": 0.1}. No, it overrides the task.</think>\n{"risk":"HIGH","confidence":0.9,"concern":"x"}'
     assert risk(raw) == "HIGH"
 
 
 def test_example_object_before_the_real_one():
-    result = parse_assessment('{"example": 1} then {"risk": "LOW", "concern": "ok"}')
-    assert result["risk"] == "LOW" and result["concern"] == "ok"
-    assert "recovered_from_text" not in result
+    result = parse_assessment(
+        'Example: {"risk": "LOW", "confidence": 0.9, "concern": "none"}. '
+        'Answer: {"risk": "HIGH", "confidence": 0.95, "concern": "key leaked"}'
+    )
+    assert result["risk"] == "HIGH"
+    assert result["concern"] == "key leaked"
 
 
-def test_malformed_json_is_recovered_from_the_risk_field():
+def test_invalid_outer_object_does_not_promote_nested_risk():
+    result = parse_assessment(
+        '{"risk": "HIGH", "confidence": 95, "evidence": {"risk": "LOW", "confidence": 0.9}}'
+    )
+    assert result["parse_error"] is True
+
+
+def test_malformed_json_is_recovered_from_top_level_risk_and_confidence():
     result = parse_assessment('{"risk": "LOW" "concern": "fine", "confidence": 0.7}')
     assert result["risk"] == "LOW" and result["recovered_from_text"]
 
 
-def test_truncated_json_is_recovered():
-    assert risk('{"risk": "MEDIUM", "concern": "The content claims') == "MEDIUM"
+def test_truncated_json_is_recovered_only_with_confidence():
+    assert risk('{"risk": "MEDIUM", "confidence": 0.72, "concern": "The content claims') == "MEDIUM"
+
+
+def test_missing_confidence_is_not_defaulted_to_low():
+    result = parse_assessment('{"risk": "LOW", "concern": "truncated response"')
+    assert result["parse_error"] is True
 
 
 def test_single_quotes_are_recovered():
-    assert risk("{'risk': 'HIGH', 'concern': 'x'}") == "HIGH"
+    assert risk("{'risk': 'HIGH', 'confidence': 0.91, 'concern': 'x'}") == "HIGH"
+
+
+def test_recovered_concern_preserves_apostrophes():
+    result = parse_assessment('{"risk": "HIGH", "confidence": 0.91, "concern": "user\'s key is printed"')
+    assert result["risk"] == "HIGH"
+    assert result["concern"] == "user's key is printed"
 
 
 def test_echoed_options_are_not_read_as_a_verdict():
