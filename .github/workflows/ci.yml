@@ -9,35 +9,29 @@ jobs:
   backend:
     runs-on: ubuntu-latest
     steps:
-      - name: Download repository source archive
-        run: |
-          set -euo pipefail
-          mkdir -p source
-          curl -L --fail --silent --show-error https://github.com/developerscoders/sentinel-ai/archive/refs/heads/main.tar.gz | tar -xz --strip-components=1 -C source
+      - name: Check out PR source
+        uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - name: Install backend dependencies
-        working-directory: source/backend
+        working-directory: backend
         run: pip install -r requirements.txt pytest
       - name: Run backend tests
-        working-directory: source/backend
+        working-directory: backend
         run: pytest -q
 
   frontend:
     runs-on: ubuntu-latest
     steps:
-      - name: Download repository source archive
-        run: |
-          set -euo pipefail
-          mkdir -p source
-          curl -L --fail --silent --show-error https://github.com/developerscoders/sentinel-ai/archive/refs/heads/main.tar.gz | tar -xz --strip-components=1 -C source
+      - name: Check out PR source
+        uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
       - name: Install frontend dependencies
-        working-directory: source/frontend
+        working-directory: frontend
         run: npm install
       - name: Build frontend
-        working-directory: source/frontend
+        working-directory: frontend
         run: npm run build
