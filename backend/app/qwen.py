@@ -95,13 +95,13 @@ def parse_assessment(raw: str) -> dict:
         # For malformed/truncated candidates, keep only top-level text. Nested
         # values are masked so an inner object cannot supply the outer verdict.
         top_level = []
-        nested_depth = 0
+        nesting = 0
         in_value_string = False
         value_quote = ""
         value_escaped = False
         for char in candidate:
             if in_value_string:
-                if nested_depth == 0:
+                if nesting == 1:
                     top_level.append(char)
                 if value_escaped:
                     value_escaped = False
@@ -113,17 +113,17 @@ def parse_assessment(raw: str) -> dict:
             if char == '"' or char == "'":
                 in_value_string = True
                 value_quote = char
-                if nested_depth == 0:
+                if nesting == 1:
                     top_level.append(char)
             elif char in "{[":
-                nested_depth += 1
-                if nested_depth == 1:
+                nesting += 1
+                if nesting > 1:
                     top_level.append(" ")
             elif char in "}]":
-                nested_depth = max(0, nested_depth - 1)
-                if nested_depth == 0:
+                if nesting > 1:
                     top_level.append(" ")
-            elif nested_depth == 0:
+                nesting = max(0, nesting - 1)
+            elif nesting == 1:
                 top_level.append(char)
         flat = "".join(top_level)
         risk_match = re.search(
