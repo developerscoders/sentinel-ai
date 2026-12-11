@@ -205,13 +205,17 @@ def test_qwen_high_maps_to_flag_high_not_block(db, monkeypatch):
     assert result["risk_level"] == "HIGH"
 
 
-def test_invalid_qwen_confidence_is_not_treated_as_low(db, monkeypatch):
+def test_invalid_qwen_confidence_requires_review(db, monkeypatch):
     monkeypatch.setattr(qwen_evaluator, "assess", lambda *args: {"risk": "LOW", "confidence": 9.0})
+    monkeypatch.setattr(qwen_evaluator, "status", lambda: {
+        "enabled": True, "model": "Qwen/Qwen3-0.6B", "loaded": True,
+        "load_error": None, "last_inference_error": None
+    })
     result = run_output(db, "A plain response.")
-    assert result["decision"] == "ALLOW"
-    assert result["risk_level"] == "LOW"
+    assert result["decision"] == "FLAG"
+    assert result["risk_level"] == "MEDIUM"
     assert result["qwen_used"] is False
-    assert result["checks"]["qwen_assessment"]["status"] == "invalid_or_failed"
+    assert result["checks"]["qwen_assessment"]["status"] == "unavailable_or_invalid"
 
 
 def test_qwen_low_cannot_downgrade_training_credential_block(db, monkeypatch):
