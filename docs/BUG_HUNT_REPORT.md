@@ -48,3 +48,24 @@ Regression coverage includes prompt override blocking, tool allow-listing, malfo
 ## Next highest-value experiment
 
 Build a held-out teacher-to-student data-gating evaluation: run the same independently labelled examples through the teacher output, Sentinel gate, and student training set; report per-category precision/recall, false-positive and false-negative examples, and whether blocked/flagged examples were actually excluded from training. Keep the test set separate from rule tuning.
+
+## Follow-up risk-engine review (2026-12-11)
+
+### Additional defects found
+- Protected-data inspection originally ran only for output cases; the previous isolated fix added it to training samples.
+- Risk was assigned through multiple mutable branches. That made the contract difficult to audit and made future checks vulnerable to accidentally overwriting a higher-severity result.
+- The UI showed risk as unstyled text, making LOW/MEDIUM/HIGH difficult to distinguish, and retained stale results while the case was edited.
+- The CI workflow downloaded the main-branch archive even on pull-request events, so it could test main rather than the proposed pull-request code. This invalidated PR-specific CI evidence.
+
+### Repairs in the risk-engine branch
+- Centralized findings and severity aggregation (LOW < MEDIUM < HIGH), with an explicit decision/risk invariant.
+- Added structured finding IDs, severities, reasons, and risk-policy metadata to API/audit checks.
+- Applied protected-data checks to both output and training-data content.
+- Added quoted JSON key-name handling for common credential assignments.
+- Invalid Qwen risk/confidence output is recorded as invalid/unavailable rather than interpreted as LOW; Qwen cannot downgrade deterministic findings.
+- Added distinct UI styles for all three risk tiers and clears stale results when inputs change.
+- Repaired CI to checkout the actual PR revision and run from the checked-out workspace.
+- Added a documented risk contract in docs/RISK_POLICY.md.
+
+### Verification status
+Regression tests have been added for risk tiers, credential shapes, audit redaction, Qwen behaviour, and mixed findings. The branch still requires a completed CI run before it can be described as passing. Pattern-based checks remain incomplete against encoded, fragmented, novel, or context-dependent secrets and injection variants.

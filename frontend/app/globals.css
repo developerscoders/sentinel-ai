@@ -5,3 +5,8 @@
 
 /* Explicitly neutral labels prevent accidental warning/highlight backgrounds. */
 .field-label{display:block;width:max-content;max-width:100%;margin:0 0 8px;padding:0;background:transparent!important;color:#94a3b8!important;font-size:12px;font-weight:600;letter-spacing:.04em;line-height:1.5}.field-hint{margin:-2px 0 10px;color:#718198;font-size:11px;line-height:1.5}
+
+.risk-pill{display:inline-flex;align-items:center;border:1px solid transparent;border-radius:999px;padding:6px 10px;font-size:11px;font-weight:800;letter-spacing:.08em}
+.risk-low{background:#14382f;color:#70e4b3;border-color:#24644f}
+.risk-medium{background:#3c3219;color:#f5cf70;border-color:#806322}
+.risk-high{background:#431f2a;color:#ff8da0;border-color:#8b3c50}
