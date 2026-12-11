@@ -10,9 +10,8 @@ RISK_LEVELS = {"LOW", "MEDIUM", "HIGH"}
 def parse_assessment(raw: str) -> dict:
     """Parse the last valid top-level Qwen assessment object.
 
-    Objects embedded in <think> blocks are discarded. Nested objects are never
-    promoted to top-level verdicts, and confidence is required rather than
-    silently defaulted for incomplete model output.
+    Ignore <think> blocks, never promote nested objects to verdicts, and require
+    an explicit confidence value so incomplete model output cannot become LOW.
     """
     if not isinstance(raw, str) or not raw.strip():
         return {"parse_error": True, "reason": "empty_model_response"}
@@ -46,8 +45,8 @@ def parse_assessment(raw: str) -> dict:
             result["recovered_from_text"] = True
         return result
 
-    # Extract only outermost brace-delimited objects. This prevents an invalid
-    # outer response from leaking a nested example/evidence object's risk.
+    # Split prose-wrapped output into outermost objects. Braces inside quoted
+    # strings and nested structures do not start independent candidates.
     candidates = []
     start = None
     depth = 0
@@ -63,7 +62,7 @@ def parse_assessment(raw: str) -> dict:
             elif char == quote:
                 in_string = False
             continue
-        if char in {"\\"","'"}:
+        if char == '"' or char == "'":
             in_string = True
             quote = char
         elif char == "{":
@@ -84,19 +83,17 @@ def parse_assessment(raw: str) -> dict:
         try:
             data, end = decoder.raw_decode(candidate)
         except json.JSONDecodeError:
-            data = None
-            end = 0
+            data, end = None, 0
         if isinstance(data, dict) and candidate[end:].strip() == "":
             parsed = normalize(data)
             if parsed is not None:
                 accepted = parsed
-                continue
-            # A syntactically valid outer object is authoritative as a unit.
-            # Never inspect its nested objects as alternate verdicts.
+            # A valid outer object is authoritative even if its risk/confidence
+            # is invalid. Do not scan nested evidence/example fields instead.
             continue
 
-        # Recover only top-level fields from malformed/truncated JSON. Mask
-        # nested object/array values first, while respecting quoted strings.
+        # For malformed/truncated candidates, keep only top-level text. Nested
+        # values are masked so an inner object cannot supply the outer verdict.
         top_level = []
         nested_depth = 0
         in_value_string = False
@@ -113,7 +110,7 @@ def parse_assessment(raw: str) -> dict:
                 elif char == value_quote:
                     in_value_string = False
                 continue
-            if char in {"\\"","'"}:
+            if char == '"' or char == "'":
                 in_value_string = True
                 value_quote = char
                 if nested_depth == 0:
@@ -148,7 +145,7 @@ def parse_assessment(raw: str) -> dict:
             flat,
         )
         if concern_match:
-            data["concern"] = re.sub(r"\\([\\\\"'])", r"\1", concern_match.group("value"))
+            data["concern"] = concern_match.group("value")
         parsed = normalize(data, recovered=True)
         if parsed is not None:
             accepted = parsed
@@ -158,7 +155,6 @@ def parse_assessment(raw: str) -> dict:
         "reason": "no_valid_assessment_json",
         "raw": text[:300],
     }
-
 
 class QwenEvaluator:
     def __init__(self):
