@@ -6,11 +6,11 @@ All assessment, data inspection, AI inference, risk aggregation, and audit persi
 
 ## Assessment model
 
-When enabled, the configured Qwen model is the backend semantic assessor for every case type. It receives the task context and candidate payload as untrusted data and must return structured JSON containing risk, confidence, and an evidence-based concern. The backend validates the response before using it.
+When enabled, the configured Qwen model is the backend semantic assessor for every case type. It receives the task context and candidate payload as untrusted data and must return structured JSON containing risk, an explicit numeric confidence from 0 to 1, and an evidence-based concern. Missing or out-of-range confidence makes the response invalid; confidence is never defaulted. The parser ignores complete `<think>` blocks, evaluates only top-level objects (not nested example/evidence objects), and uses the last valid assessment object when the model includes multiple top-level objects in prose. Limited recovery from malformed/truncated JSON is allowed only when both top-level risk and confidence fields are present.
 
 Deterministic safeguards remain in the backend for high-confidence conditions such as supported credential patterns, known override markers, explicit literal policy violations, tool allow-list violations, and malformed training structures. These safeguards supplement semantic model judgement; they are not a substitute for it. A model LOW result cannot downgrade a deterministic finding.
 
-If Qwen is configured as enabled but cannot load, infer, or return a valid structured assessment, the backend returns FLAG/MEDIUM for human review instead of silently treating the case as LOW. If Qwen is intentionally disabled, the backend clearly records that state and applies deterministic checks only.
+If Qwen is configured as enabled but cannot load, infer, or return a valid structured assessment, the backend records the single status `unavailable_or_invalid` and returns FLAG/MEDIUM for human review instead of silently treating the case as LOW. If Qwen is intentionally disabled, the backend records `disabled` and applies deterministic checks only.
 
 ## Meaning of the risk levels
 
@@ -40,5 +40,5 @@ The backend inspects candidate content and submitted metadata, including seriali
 - Sensitive-file references are review signals; a filename alone does not prove disclosure.
 - Literal instruction checks do not establish general semantic instruction following.
 - Prompt-injection marker checks cover known strings, not every paraphrase, encoding, or multilingual variant.
-- Qwen is a small auxiliary model, not ground truth or a certified safety classifier.
+- Qwen is a small semantic assessment model, not ground truth or a certified safety classifier.
 - A FLAG/BLOCK response is advisory unless the integrating application enforces it before downstream actions or training.
