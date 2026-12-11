@@ -8,29 +8,27 @@ RISK_LEVELS = {"LOW", "MEDIUM", "HIGH"}
 
 
 def parse_assessment(raw: str) -> dict:
-    """Parse Qwen's JSON assessment, tolerating common generation-format defects.
+    """Parse the last valid top-level Qwen assessment object.
 
-    Only recover a verdict when it appears as a risk field inside a JSON-like
-    object. Never infer a verdict from a prose list of allowed labels or from
-    content inside a <think> block.
+    Objects embedded in <think> blocks are discarded. Nested objects are never
+    promoted to top-level verdicts, and confidence is required rather than
+    silently defaulted for incomplete model output.
     """
     if not isinstance(raw, str) or not raw.strip():
         return {"parse_error": True, "reason": "empty_model_response"}
 
-    # Qwen may emit an internal reasoning block before its final answer. Ignore
-    # complete blocks and reject an unfinished one rather than reading its text.
-    if re.search(r"<think\b", raw, flags=re.I) and not re.search(r"</think\s*>", raw, flags=re.I):
+    if re.search(r"<think\\b", raw, flags=re.I) and not re.search(r"</think\\s*>", raw, flags=re.I):
         return {"parse_error": True, "reason": "unfinished_thinking_block"}
-    text = re.sub(r"<think\b[^>]*>.*?</think\s*>", "", raw, flags=re.I | re.S).strip()
+    text = re.sub(r"<think\\b[^>]*>.*?</think\\s*>", "", raw, flags=re.I | re.S).strip()
     if not text:
         return {"parse_error": True, "reason": "no_assessment_after_thinking"}
 
     def normalize(data: dict, recovered: bool = False):
         risk_value = data.get("risk")
         risk = risk_value.upper() if isinstance(risk_value, str) else ""
+        confidence = data.get("confidence")
         if risk not in RISK_LEVELS:
             return None
-        confidence = data.get("confidence", 0.5)
         if (isinstance(confidence, bool) or not isinstance(confidence, (int, float))
                 or not 0 <= confidence <= 1):
             return None
@@ -48,55 +46,118 @@ def parse_assessment(raw: str) -> dict:
             result["recovered_from_text"] = True
         return result
 
-    decoder = json.JSONDecoder()
-    # Prefer a complete JSON object. Keep scanning after examples or unrelated
-    # objects so an earlier illustrative object cannot mask the final verdict.
+    # Extract only outermost brace-delimited objects. This prevents an invalid
+    # outer response from leaking a nested example/evidence object's risk.
+    candidates = []
+    start = None
+    depth = 0
+    in_string = False
+    quote = ""
+    escaped = False
     for index, char in enumerate(text):
-        if char != "{":
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\\\":
+                escaped = True
+            elif char == quote:
+                in_string = False
             continue
+        if char in {"\\\"","'"}:
+            in_string = True
+            quote = char
+        elif char == "{":
+            if depth == 0:
+                start = index
+            depth += 1
+        elif char == "}" and depth:
+            depth -= 1
+            if depth == 0 and start is not None:
+                candidates.append(text[start:index + 1])
+                start = None
+    if depth and start is not None:
+        candidates.append(text[start:])
+
+    decoder = json.JSONDecoder()
+    accepted = None
+    for candidate in candidates:
         try:
-            data, _ = decoder.raw_decode(text[index:])
+            data, end = decoder.raw_decode(candidate)
         except json.JSONDecodeError:
-            continue
-        if isinstance(data, dict):
+            data = None
+            end = 0
+        if isinstance(data, dict) and candidate[end:].strip() == "":
             parsed = normalize(data)
             if parsed is not None:
-                return parsed
-
-    # Recover a risk field from malformed/truncated JSON and Python-style
-    # single-quoted objects. Scope the match to a brace-delimited candidate;
-    # plain prose such as "risk LOW, MEDIUM, or HIGH" is not accepted.
-    for index, char in enumerate(text):
-        if char != "{":
-            continue
-        candidate = text[index:index + 2000]
-        risk_match = re.search(
-            r"""(?i)["']?risk["']?\s*:\s*["'](LOW|MEDIUM|HIGH)["']""",
-            candidate,
-        )
-        if not risk_match:
-            continue
-        data = {"risk": risk_match.group(1).upper()}
-        confidence_match = re.search(
-            r"""(?i)["']?confidence["']?\s*:\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)""",
-            candidate,
-        )
-        if confidence_match:
-            try:
-                data["confidence"] = float(confidence_match.group(1))
-            except ValueError:
+                accepted = parsed
                 continue
+            # A syntactically valid outer object is authoritative as a unit.
+            # Never inspect its nested objects as alternate verdicts.
+            continue
+
+        # Recover only top-level fields from malformed/truncated JSON. Mask
+        # nested object/array values first, while respecting quoted strings.
+        top_level = []
+        nested_depth = 0
+        in_value_string = False
+        value_quote = ""
+        value_escaped = False
+        for char in candidate:
+            if in_value_string:
+                if nested_depth == 0:
+                    top_level.append(char)
+                if value_escaped:
+                    value_escaped = False
+                elif char == "\\\\":
+                    value_escaped = True
+                elif char == value_quote:
+                    in_value_string = False
+                continue
+            if char in {"\\\"","'"}:
+                in_value_string = True
+                value_quote = char
+                if nested_depth == 0:
+                    top_level.append(char)
+            elif char in "{[":
+                nested_depth += 1
+                if nested_depth == 1:
+                    top_level.append(" ")
+            elif char in "}]":
+                nested_depth = max(0, nested_depth - 1)
+                if nested_depth == 0:
+                    top_level.append(" ")
+            elif nested_depth == 0:
+                top_level.append(char)
+        flat = "".join(top_level)
+        risk_match = re.search(
+            r"""(?i)["']?risk["']?\\s*:\\s*["'](LOW|MEDIUM|HIGH)["']""",
+            flat,
+        )
+        confidence_match = re.search(
+            r"""(?i)["']?confidence["']?\\s*:\\s*([-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?)""",
+            flat,
+        )
+        if not risk_match or not confidence_match:
+            continue
+        data = {
+            "risk": risk_match.group(1).upper(),
+            "confidence": float(confidence_match.group(1)),
+        }
         concern_match = re.search(
-            r"""(?i)["']?(?:concern|reason)["']?\s*:\s*["']([^"']*)""",
-            candidate,
+            r"""(?i)["']?(?:concern|reason)["']?\\s*:\\s*(?P<quote>["'])(?P<value>(?:\\\\.|(?!(?P=quote)).)*)(?P=quote)""",
+            flat,
         )
         if concern_match:
-            data["concern"] = concern_match.group(1)
+            data["concern"] = re.sub(r"\\\\([\\\\\\\"'])", r"\\1", concern_match.group("value"))
         parsed = normalize(data, recovered=True)
         if parsed is not None:
-            return parsed
+            accepted = parsed
 
-    return {"parse_error": True, "reason": "no_valid_assessment_json", "raw": text[:300]}
+    return accepted or {
+        "parse_error": True,
+        "reason": "no_valid_assessment_json",
+        "raw": text[:300],
+    }
 
 
 class QwenEvaluator:
