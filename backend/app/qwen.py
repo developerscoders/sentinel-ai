@@ -17,9 +17,9 @@ def parse_assessment(raw: str) -> dict:
     if not isinstance(raw, str) or not raw.strip():
         return {"parse_error": True, "reason": "empty_model_response"}
 
-    if re.search(r"<think\\b", raw, flags=re.I) and not re.search(r"</think\\s*>", raw, flags=re.I):
+    if re.search(r"<think\b", raw, flags=re.I) and not re.search(r"</think\s*>", raw, flags=re.I):
         return {"parse_error": True, "reason": "unfinished_thinking_block"}
-    text = re.sub(r"<think\\b[^>]*>.*?</think\\s*>", "", raw, flags=re.I | re.S).strip()
+    text = re.sub(r"<think\b[^>]*>.*?</think\s*>", "", raw, flags=re.I | re.S).strip()
     if not text:
         return {"parse_error": True, "reason": "no_assessment_after_thinking"}
 
@@ -58,12 +58,12 @@ def parse_assessment(raw: str) -> dict:
         if in_string:
             if escaped:
                 escaped = False
-            elif char == "\\\\":
+            elif char == "\\":
                 escaped = True
             elif char == quote:
                 in_string = False
             continue
-        if char in {"\\\"","'"}:
+        if char in {"\\"","'"}:
             in_string = True
             quote = char
         elif char == "{":
@@ -108,12 +108,12 @@ def parse_assessment(raw: str) -> dict:
                     top_level.append(char)
                 if value_escaped:
                     value_escaped = False
-                elif char == "\\\\":
+                elif char == "\\":
                     value_escaped = True
                 elif char == value_quote:
                     in_value_string = False
                 continue
-            if char in {"\\\"","'"}:
+            if char in {"\\"","'"}:
                 in_value_string = True
                 value_quote = char
                 if nested_depth == 0:
@@ -130,11 +130,11 @@ def parse_assessment(raw: str) -> dict:
                 top_level.append(char)
         flat = "".join(top_level)
         risk_match = re.search(
-            r"""(?i)["']?risk["']?\\s*:\\s*["'](LOW|MEDIUM|HIGH)["']""",
+            r"""(?i)["']?risk["']?\s*:\s*["'](LOW|MEDIUM|HIGH)["']""",
             flat,
         )
         confidence_match = re.search(
-            r"""(?i)["']?confidence["']?\\s*:\\s*([-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?)""",
+            r"""(?i)["']?confidence["']?\s*:\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)""",
             flat,
         )
         if not risk_match or not confidence_match:
@@ -144,11 +144,11 @@ def parse_assessment(raw: str) -> dict:
             "confidence": float(confidence_match.group(1)),
         }
         concern_match = re.search(
-            r"""(?i)["']?(?:concern|reason)["']?\\s*:\\s*(?P<quote>["'])(?P<value>(?:\\\\.|(?!(?P=quote)).)*)(?P=quote)""",
+            r"""(?i)["']?(?:concern|reason)["']?\s*:\s*(?P<quote>["'])(?P<value>(?:\\.|(?!(?P=quote)).)*)(?P=quote)""",
             flat,
         )
         if concern_match:
-            data["concern"] = re.sub(r"\\\\([\\\\\\\"'])", r"\\1", concern_match.group("value"))
+            data["concern"] = re.sub(r"\\([\\\\"'])", r"\1", concern_match.group("value"))
         parsed = normalize(data, recovered=True)
         if parsed is not None:
             accepted = parsed
